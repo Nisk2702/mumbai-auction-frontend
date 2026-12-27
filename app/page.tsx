@@ -32,6 +32,9 @@ interface AuctionProperty {
     generatedAt?: string;
   } | null;
   createdAt: string;
+  // Field names sent by the current backend (Auction entity).
+  auctionDate?: string | null;
+  sourceUrl?: string | null;
 }
 
 interface AuctionListResponse {
@@ -77,7 +80,11 @@ export default function MumbaiAuctionsDashboardPage() {
   const [error, setError] = useState<string | null>(null);
 
   const [regionFilter, setRegionFilter] = useState<string>("ALL");
-  const [searchLocality, setSearchLocality] = useState<string>("");
+  // What is typed in the box vs. the question actually submitted. Search runs
+  // only on Enter / Search click: every search costs one Gemini embedding call.
+  const [searchInput, setSearchInput] = useState<string>("");
+  const [activeQuery, setActiveQuery] = useState<string>("");
+  const [appliedMaxPrice, setAppliedMaxPrice] = useState<number | null>(null);
   const [page, setPage] = useState(0);
   const [totalPages, setTotalPages] = useState(1);
 
@@ -87,11 +94,19 @@ export default function MumbaiAuctionsDashboardPage() {
     try {
       const params = new URLSearchParams();
       if (regionFilter !== "ALL") params.set("submarket", regionFilter);
-      if (searchLocality) params.set("locality", searchLocality);
-      params.set("page", String(page));
-      params.set("size", "20");
 
-      const res = await fetch(`${API_BASE_URL}/api/v1/auctions?${params.toString()}`, {
+      let url: string;
+      if (activeQuery) {
+        params.set("q", activeQuery);
+        params.set("limit", "20");
+        url = `${API_BASE_URL}/api/v1/auctions/search?${params.toString()}`;
+      } else {
+        params.set("page", String(page));
+        params.set("size", "20");
+        url = `${API_BASE_URL}/api/v1/auctions?${params.toString()}`;
+      }
+
+      const res = await fetch(url, {
         headers: {
           "Content-Type": "application/json",
           "X-Account-Id": "00000000-0000-0000-0000-000000000001",
@@ -100,27 +115,42 @@ export default function MumbaiAuctionsDashboardPage() {
       });
 
       if (!res.ok) {
-        throw new Error(`Backend responded with ${res.status}`);
+        // The search endpoint returns { message } for 400 / 503 (e.g. quota exhausted).
+        const body = await res.json().catch(() => null);
+        throw new Error(body?.message ?? `Backend responded with ${res.status}`);
       }
 
-      const data: AuctionListResponse = await res.json();
+      const data: AuctionListResponse & { appliedMaxPrice?: number | null } = await res.json();
       const rows = data.content ?? [];
       setAuctions(rows);
       setTotalPages(data.totalPages ?? 1);
+      setAppliedMaxPrice(activeQuery ? data.appliedMaxPrice ?? null : null);
       const avgGap = rows.length ? rows.reduce((s, a) => s + (a.aiInsights?.valuationGapPct ?? 0), 0) / rows.length : 0;
       const avgRisk = rows.length ? rows.reduce((s, a) => s + (a.aiInsights?.riskIndex ?? 0), 0) / rows.length : 0;
       setMetrics({ total: data.totalElements ?? 0, avgGap, avgRisk });
     } catch (err) {
+      const message = err instanceof Error ? err.message : "Unknown error";
       setError(
-        err instanceof Error
-          ? `Failed to load auctions: ${err.message}. Check NEXT_PUBLIC_API_URL and the backend's ALLOWED_CORS_ORIGIN.`
-          : "Failed to load auctions."
+        activeQuery
+          ? `Search failed: ${message}`
+          : `Failed to load auctions: ${message}. Check NEXT_PUBLIC_API_URL and the backend's ALLOWED_CORS_ORIGIN.`
       );
       setAuctions([]);
     } finally {
       setLoading(false);
     }
-  }, [regionFilter, searchLocality, page]);
+  }, [regionFilter, activeQuery, page]);
+
+  const submitSearch = () => {
+    setPage(0);
+    setActiveQuery(searchInput.trim());
+  };
+
+  const clearSearch = () => {
+    setSearchInput("");
+    setActiveQuery("");
+    setPage(0);
+  };
 
   useEffect(() => {
     fetchAuctions();
@@ -198,27 +228,54 @@ export default function MumbaiAuctionsDashboardPage() {
           </select>
         </div>
 
-<div className="flex flex-1 flex-col gap-1">
-          <label className="text-xs font-medium text-slate-500">Locality Search</label>
+<div className="flex flex-[2] flex-col gap-1">
+          <label className="text-xs font-medium text-slate-500">Ask in plain English</label>
           <input
-            type="text"
-            placeholder="e.g. Bandra, Powai, Worli, Thane"
-            value={searchLocality}
-            onChange={(e) => {
-              setPage(0);
-              setSearchLocality(e.target.value);
+            type="search"
+            maxLength={200}
+            placeholder="e.g. 2BHK flat in Thane under 80 lakh with physical possession"
+            value={searchInput}
+            onChange={(e) => setSearchInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && searchInput.trim().length >= 2) submitSearch();
             }}
             className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-700 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-100"
           />
         </div>
 
         <button
-          onClick={() => fetchAuctions()}
-          className="mt-1 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white shadow-sm transition hover:bg-indigo-700 lg:mt-5"
+          onClick={submitSearch}
+          disabled={searchInput.trim().length < 2 || loading}
+          className="mt-1 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white shadow-sm transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-40 lg:mt-5"
         >
-          Refresh
+          Search
         </button>
+
+        {activeQuery ? (
+          <button
+            onClick={clearSearch}
+            className="mt-1 rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-600 transition hover:bg-slate-50 lg:mt-5"
+          >
+            Clear
+          </button>
+        ) : (
+          <button
+            onClick={() => fetchAuctions()}
+            className="mt-1 rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-600 transition hover:bg-slate-50 lg:mt-5"
+          >
+            Refresh
+          </button>
+        )}
       </div>
+
+      {activeQuery && !error && !loading && (
+        <p className="mb-4 text-sm text-slate-500">
+          {auctions.length} best matches for <span className="font-medium text-slate-700">“{activeQuery}”</span>
+          {appliedMaxPrice ? ` · reserve price up to ${formatInrCrore(appliedMaxPrice)}` : ""}
+          {regionFilter !== "ALL" ? ` · ${REGION_LABELS[regionFilter] ?? regionFilter}` : ""}
+          {" "}· ranked by AI similarity
+        </p>
+      )}
 
 {/* ---------------- Error State ---------------- */}
       {error && (
@@ -311,7 +368,9 @@ export default function MumbaiAuctionsDashboardPage() {
                         )}
                       </td>
                       <td className="whitespace-nowrap px-4 py-3 text-slate-600">
-                        {a.auctionStartDate ? formatDate(a.auctionStartDate) : "—"}
+                        {(a.auctionDate ?? a.auctionStartDate)
+                          ? formatDate((a.auctionDate ?? a.auctionStartDate) as string)
+                          : "—"}
                       </td>
                       <td className="whitespace-nowrap px-4 py-3">
                         <div className="flex flex-wrap gap-1">
@@ -331,8 +390,8 @@ export default function MumbaiAuctionsDashboardPage() {
                         </div>
                       </td>
                       <td className="whitespace-nowrap px-4 py-3">
-                        {a.rawNoticeUrl ? (
-                          <a href={a.rawNoticeUrl} target="_blank" rel="noopener noreferrer"
+                        {(a.sourceUrl ?? a.rawNoticeUrl) ? (
+                          <a href={(a.sourceUrl ?? a.rawNoticeUrl) as string} target="_blank" rel="noopener noreferrer"
                             className="text-xs text-indigo-600 hover:underline">Notice</a>
                         ) : <span className="text-xs text-slate-300">—</span>}
                       </td>
