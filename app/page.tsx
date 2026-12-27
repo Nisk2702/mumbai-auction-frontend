@@ -129,12 +129,23 @@ export default function MumbaiAuctionsDashboardPage() {
       const avgRisk = rows.length ? rows.reduce((s, a) => s + (a.aiInsights?.riskIndex ?? 0), 0) / rows.length : 0;
       setMetrics({ total: data.totalElements ?? 0, avgGap, avgRisk });
     } catch (err) {
-      const message = err instanceof Error ? err.message : "Unknown error";
-      setError(
-        activeQuery
-          ? `Search failed: ${message}`
-          : `Failed to load auctions: ${message}. Check NEXT_PUBLIC_API_URL and the backend's ALLOWED_CORS_ORIGIN.`
-      );
+      // fetch() throws TypeError when no readable response arrived (server down,
+      // connection dropped, CORS, or an error response without CORS headers).
+      // The browser does not say which, so the message doesn't guess.
+      const message =
+        err instanceof TypeError
+          ? "Couldn't reach the server. Check that the backend is running, then try again."
+          : err instanceof Error
+            ? err.message
+            : "Unknown error";
+      if (err instanceof TypeError) {
+        console.error(
+          `Request to ${API_BASE_URL} failed. Check NEXT_PUBLIC_API_URL, that the backend is up, ` +
+            "and that its allowed CORS origin matches this page's address.",
+          err
+        );
+      }
+      setError(activeQuery ? `Search failed: ${message}` : `Failed to load auctions: ${message}`);
       setAuctions([]);
     } finally {
       setLoading(false);
